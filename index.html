@@ -1636,11 +1636,19 @@
             ctx.fillRect(0, 0, w, h);
 
             /* --- 1. 把历史数据聚合到像素列 --- */
-            const nBins = Math.max(1, Math.min(Math.floor(w), t.binMin.length));
-            t.binMin.fill(Infinity, 0, nBins);
-            t.binMax.fill(-Infinity, 0, nBins);
+            // 列网格锚定在「绝对时间」上（time / binW），不再每帧按窗口起点重新切分。
+            // 按窗口起点切分时，同一段数据每帧都会掉进相邻的列，列的最大值反复变化，
+            // 整条曲线就会一直抖（看起来像闪烁）。锚定之后，已经滚过去的列内容不再变。
+            const nBins = Math.max(1, Math.min(Math.floor(w), t.binMin.length - 2));
+            const binW = HISTORY_MS / nBins;
+            const originT = now - HISTORY_MS;
+            const baseK = Math.floor(originT / binW);      // 窗口左边缘所在列的绝对编号
+            const frac = originT / binW - baseK;           // 0~1：左边缘在列内的位置，用于亚像素平移
 
-            const startT = now - HISTORY_MS;
+            t.binMin.fill(Infinity, 0, nBins + 1);         // 多留一列，给左边缘那半格
+            t.binMax.fill(-Infinity, 0, nBins + 1);
+
+            const leftEdge = originT - binW;
             let hasData = false;
             let windowPeak = 0;
 
@@ -1649,10 +1657,10 @@
                 for (let i = 0; i < histLen; i++) {
                     const k = (startIdx + i) % HIST_CAP;
                     const time = histT[k];
-                    if (time < startT) continue;
-                    let b = Math.floor((time - startT) / HISTORY_MS * nBins);
+                    if (time < leftEdge) continue;
+                    let b = Math.floor(time / binW) - baseK;
                     if (b < 0) b = 0;
-                    if (b >= nBins) b = nBins - 1;
+                    if (b > nBins) b = nBins;
 
                     const lo = histMin[k], hi = histMax[k];
                     if (lo < t.binMin[b]) t.binMin[b] = lo;
@@ -1677,18 +1685,21 @@
 
             /* --- 3. 波形包络（先画数据，网格和刻度压在上面，才不会被填充糊掉） --- */
             if (hasData) {
+                ctx.save();
+                ctx.translate(-frac, 0);         // 亚像素平移：6.9px/s 的滚动也能连续走，不再一格一格地跳
                 ctx.fillStyle = 'rgba(52, 152, 219, 0.34)';    // 半轴是面积填充，调淡一点让网格透出来
                 ctx.strokeStyle = '#3498db';
                 ctx.lineWidth = 1.1;
                 ctx.lineJoin = 'round';
 
                 let b = 0;
-                while (b < nBins) {
-                    while (b < nBins && t.binMin[b] === Infinity) b++;
-                    if (b >= nBins) break;
+                const nCols = nBins + 1;         // 最右那列只露出一部分，也要画
+                while (b < nCols) {
+                    while (b < nCols && t.binMin[b] === Infinity) b++;
+                    if (b >= nCols) break;
 
                     let end = b;
-                    while (end + 1 < nBins && t.binMin[end + 1] !== Infinity) end++;
+                    while (end + 1 < nCols && t.binMin[end + 1] !== Infinity) end++;
 
                     // 上沿（从左到右）：取正负半周里绝对值大的那个，就是这一列的真实幅值
                     ctx.beginPath();
@@ -1706,6 +1717,7 @@
 
                     b = end + 1;
                 }
+                ctx.restore();
             }
 
             /* --- 4. 网格与刻度 --- */
