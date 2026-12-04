@@ -1,0 +1,2141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#f8f9fa">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <title>声音示波器</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Arial, sans-serif;
+        }
+
+        html, body {
+            height: 100%;
+            overscroll-behavior: none;          /* 手机上不触发下拉刷新/橡皮筋 */
+            -webkit-text-size-adjust: 100%;
+            touch-action: manipulation;         /* 去掉双击缩放 */
+        }
+
+        body {
+            background-color: #f8f9fa;
+            color: #333;
+            line-height: 1.6;
+            margin: 0;
+            height: 100vh;
+            height: 100dvh;                     /* 手机地址栏收起/展开时自适应 */
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            /* 刘海屏安全区（非刘海屏自动退化为 8px） */
+            padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+            -webkit-user-select: none;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 25px;
+            padding-bottom: 15px;
+            border-bottom: 1px solid #e0e0e0;
+        }
+
+        h1 {
+            color: #2c3e50;
+            margin-bottom: 6px;
+            font-weight: 600;
+        }
+
+        header p {
+            color: #7f8c8d;
+        }
+
+        .container {
+            display: flex;
+            flex-direction: column;
+            flex: 1 1 auto;
+            min-height: 0;
+        }
+
+        .oscilloscope-container {
+            display: grid;
+            grid-template-columns: 1fr;   /* 两张图上下排列 */
+            grid-template-rows: 7fr 3fr;  /* 波形 7 成，频谱 3 成，填满窗口 */
+            gap: 10px;
+            flex: 1 1 auto;
+            min-height: 0;
+        }
+
+        /* 隐藏频谱时波形独占整个窗口 */
+        .oscilloscope-container.spec-hidden {
+            grid-template-rows: 1fr;
+            gap: 0;
+        }
+
+        .oscilloscope-container.spec-hidden .canvas-container:nth-child(2) {
+            display: none;
+        }
+
+        .canvas-container {
+            /* 去掉卡片外框：无底色、无阴影、无内边距、无圆角，两张图直接铺满 */
+            background: transparent;
+            border: none;
+            border-radius: 0;
+            box-shadow: none;
+            padding: 0;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+        }
+
+        canvas {
+            width: 100%;
+            flex: 1 1 0;      /* 高度由网格行决定，画布自身不撑高 */
+            min-height: 0;
+            background-color: transparent;
+            border: none;
+            border-radius: 0;
+            display: block;
+        }
+
+        .canvas-title {
+            font-weight: 600;
+            margin-bottom: 10px;
+            color: #2c3e50;
+            text-align: center;
+        }
+
+        .canvas-title small {
+            font-weight: 400;
+            color: #95a5a6;
+            font-size: 12px;
+            margin-left: 6px;
+        }
+
+        /* ===== 以下样式对应的界面区块已按需求注释掉，保留以便随时恢复 ===== */
+        .data-display {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+        }
+
+        .data-item,
+        .stats-display {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+
+        .data-item {
+            padding: 20px;
+            text-align: center;
+        }
+
+        .data-item:hover,
+        .stats-display:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+        }
+
+        .data-label {
+            font-size: 14px;
+            color: #7f8c8d;
+            margin-bottom: 8px;
+        }
+
+        .data-value {
+            font-size: 28px;
+            font-weight: 700;
+            color: #2c3e50;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .data-unit {
+            font-size: 14px;
+            color: #7f8c8d;
+            margin-left: 4px;
+            font-weight: 500;
+        }
+
+        .frequency-bar {
+            height: 10px;
+            background: linear-gradient(90deg, #3498db, #2ecc71);
+            border-radius: 5px;
+            margin-top: 10px;
+            transition: width 0.15s;
+        }
+
+        .stats-display {
+            padding: 20px;
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 12px;
+        }
+
+        @media (max-width: 560px) {
+            .stats-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .stat-item {
+            text-align: center;
+            background: #fafbfc;
+            border-radius: 10px;
+            padding: 12px 6px;
+        }
+
+        .stat-item .data-value {
+            font-size: 24px;
+            line-height: 1.3;
+        }
+
+        .stat-item .data-unit {
+            font-size: 12px;
+        }
+
+        .noise-level {
+            margin-top: 8px;
+            font-size: 14px;
+            font-weight: 600;
+            padding: 4px 12px;
+            border-radius: 20px;
+            display: inline-block;
+        }
+
+        .noise-quiet { background-color: #e8f6f3; color: #27ae60; }
+        .noise-moderate { background-color: #fff9e6; color: #f39c12; }
+        .noise-loud { background-color: #fdebd0; color: #e67e22; }
+        .noise-very-loud { background-color: #fbdede; color: #e74c3c; }
+        .noise-extreme { background-color: #f5b7b1; color: #c0392b; }
+
+        .controls {
+            background: white;
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+        }
+
+        .control-group {
+            margin-bottom: 12px;
+        }
+
+        .control-label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+            color: #2c3e50;
+        }
+
+        .calibration-input {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 16px;
+            transition: border-color 0.3s;
+        }
+
+        .calibration-input:focus {
+            outline: none;
+            border-color: #3498db;
+        }
+
+        .control-group small {
+            display: block;
+            margin-top: 6px;
+            color: #7f8c8d;
+        }
+
+        .btn {
+            background-color: #3498db;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 8px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+            width: 100%;
+            font-weight: 600;
+        }
+
+        .btn:hover { background-color: #2980b9; }
+        .btn-reset { background-color: #e74c3c; }
+        .btn-reset:hover { background-color: #c0392b; }
+        .btn-block { margin-top: 16px; }
+
+        .status {
+            text-align: center;
+            padding: 10px;
+            margin-top: 12px;
+            border-radius: 8px;
+            font-weight: 500;
+        }
+
+        .status-active { background-color: #e8f6f3; color: #27ae60; }
+        .status-inactive { background-color: #fdebd0; color: #e67e22; }
+        .status-error { background-color: #fbdede; color: #c0392b; }
+
+        footer {
+            text-align: center;
+            margin-top: 30px;
+            padding-top: 15px;
+            border-top: 1px solid #e0e0e0;
+            color: #7f8c8d;
+            font-size: 14px;
+        }
+
+        .instructions {
+            background-color: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 14px;
+            color: #5a6c7d;
+        }
+
+        .instructions h3 { margin-bottom: 10px; color: #2c3e50; }
+        .instructions ul { padding-left: 20px; }
+        .instructions li { margin-bottom: 6px; }
+
+        .overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.85);
+            z-index: 1000;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .overlay-content {
+            background-color: white;
+            border-radius: 12px;
+            padding: 30px;
+            width: 90%;
+            max-width: 800px;
+            max-height: 90%;
+            overflow: auto;
+            position: relative;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+        }
+
+        /* ===== 输入设备选择（右上角小麦克风按钮 + 底部列表） ===== */
+        #devBtn {
+            position: fixed;
+            top: calc(env(safe-area-inset-top) + 6px);
+            left: calc(env(safe-area-inset-left) + 6px);
+            width: 30px;
+            height: 30px;
+            padding: 0;
+            border: none;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.86);
+            box-shadow: 0 1px 6px rgba(0, 0, 0, 0.1);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 900;
+            cursor: pointer;
+            transition: transform 0.12s;
+        }
+
+        #devBtn:active { transform: scale(0.92); }
+
+        #devBtn svg { width: 16px; height: 16px; fill: #5a6c7d; }
+
+        #devBtn.multi::after {
+            content: '';
+            position: absolute;
+            top: 1px;
+            right: 1px;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #2980b9;
+            border: 1.5px solid #fff;
+        }
+
+        /* ===== 全屏按钮（左上角，紧跟麦克风按钮） ===== */
+        #fsBtn {
+            position: fixed;
+            top: calc(env(safe-area-inset-top) + 6px);
+            left: calc(env(safe-area-inset-left) + 42px);
+            width: 30px;
+            height: 30px;
+            padding: 0;
+            border: none;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.86);
+            box-shadow: 0 1px 6px rgba(0, 0, 0, 0.1);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 900;
+            cursor: pointer;
+            transition: transform 0.12s;
+        }
+
+        #fsBtn:active { transform: scale(0.92); }
+
+        #fsBtn svg { width: 18px; height: 18px; fill: #5a6c7d; stroke: none; }
+
+        #fsBtn .ico-exit { display: none; }
+        #fsBtn.on .ico-enter { display: none; }
+        #fsBtn.on .ico-exit { display: block; }
+
+        /* ===== 频谱开关（左上角，第三个按钮） ===== */
+        #specBtn {
+            position: fixed;
+            top: calc(env(safe-area-inset-top) + 6px);
+            left: calc(env(safe-area-inset-left) + 78px);
+            width: 30px;
+            height: 30px;
+            padding: 0;
+            border: none;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.86);
+            box-shadow: 0 1px 6px rgba(0, 0, 0, 0.1);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 900;
+            cursor: pointer;
+            transition: transform 0.12s;
+        }
+
+        #specBtn:active { transform: scale(0.92); }
+
+        #specBtn svg { width: 17px; height: 17px; fill: #5a6c7d; stroke: none; }
+
+        /* 频谱已隐藏：图标变淡，一眼看出当前是关着的 */
+        #specBtn.off svg { opacity: 0.4; }
+
+        .dev-mask {
+            position: fixed;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            left: 0;
+            background: rgba(20, 30, 40, 0.26);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.18s;
+            z-index: 950;
+        }
+
+        .dev-mask.show { opacity: 1; pointer-events: auto; }
+
+        .dev-sheet {
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: #fff;
+            border-radius: 16px 16px 0 0;
+            padding: 6px 14px calc(16px + env(safe-area-inset-bottom));
+            transform: translateY(105%);
+            transition: transform 0.22s ease;
+            z-index: 960;
+            max-height: 72vh;
+            overflow: auto;
+            box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.16);
+        }
+
+        .dev-sheet.show { transform: translateY(0); }
+
+        .dev-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 2px 8px;
+            font-size: 15px;
+            font-weight: 600;
+            color: #2c3e50;
+        }
+
+        .dev-head button {
+            border: none;
+            background: none;
+            color: #2980b9;
+            font-size: 15px;
+            padding: 4px 2px;
+            cursor: pointer;
+        }
+
+        .dev-head-right button + button { margin-left: 16px; }
+
+        #devRefresh { color: #7f8c8d; }
+
+        .dev-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            width: 100%;
+            text-align: left;
+            border: none;
+            background: #f5f8fa;
+            border-radius: 10px;
+            padding: 12px;
+            margin-bottom: 8px;
+            color: #33475b;
+            font-size: 14px;
+            line-height: 1.35;
+            cursor: pointer;
+        }
+
+        .dev-item.on { background: #e9f4fc; color: #1a6aa8; font-weight: 600; }
+
+        .dev-item .tick { margin-left: auto; color: #2980b9; font-size: 14px; }
+
+        .dev-item .sub {
+            margin-left: 8px;
+            font-size: 12px;
+            font-weight: 400;
+            color: #8896a4;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .dev-note {
+            color: #8896a4;
+            font-size: 12px;
+            line-height: 1.65;
+            padding: 6px 2px 0;
+        }
+
+        /* 实时电平：换设备后靠它判断到底谁在收音（摩擦机身 / 说话对比数值） */
+        .dev-level {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 8px;
+            padding: 9px 12px;
+            background: #f5f8fa;
+            border-radius: 10px;
+            font-size: 12px;
+            color: #5a6c7d;
+        }
+
+        .dev-level .bar {
+            flex: 1;
+            height: 6px;
+            border-radius: 3px;
+            background: #e3e9ee;
+            overflow: hidden;
+        }
+
+        .dev-level .bar i {
+            display: block;
+            height: 100%;
+            width: 0;
+            background: #2980b9;
+            transition: width 0.1s linear;
+        }
+
+        .dev-level b {
+            font-variant-numeric: tabular-nums;
+            color: #33475b;
+            min-width: 68px;
+            text-align: right;
+        }
+
+        .dev-warn {
+            margin-top: 8px;
+            padding: 9px 12px;
+            border-radius: 10px;
+            background: #fdf2e9;
+            border-left: 3px solid #e67e22;
+            color: #a2521b;
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .dev-details {
+            margin-top: 10px;
+            border-top: 1px solid #eef1f4;
+            padding-top: 8px;
+        }
+
+        .dev-details summary {
+            font-size: 12px;
+            color: #7f8c8d;
+            cursor: pointer;
+            padding: 4px 2px;
+        }
+
+        .dev-raw {
+            margin: 6px 0 0;
+            padding: 10px;
+            background: #f7f9fb;
+            border-radius: 8px;
+            font-family: ui-monospace, Menlo, Consolas, monospace;
+            font-size: 11px;
+            line-height: 1.6;
+            color: #4a5b6b;
+            white-space: pre;
+            overflow-x: auto;
+        }
+
+        .dev-toggle {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 6px;
+            padding: 10px 2px;
+            border-top: 1px solid #eef1f4;
+            cursor: pointer;
+        }
+
+        .dev-toggle-text { flex: 1 1 auto; min-width: 0; }
+
+        .dev-toggle-text b {
+            display: block;
+            font-size: 14px;
+            font-weight: 600;
+            color: #2c3e50;
+        }
+
+        .dev-toggle-text i {
+            display: block;
+            margin-top: 2px;
+            font-style: normal;
+            font-size: 12px;
+            line-height: 1.5;
+            color: #8896a4;
+        }
+
+        #commToggle {
+            flex: 0 0 auto;
+            width: 20px;
+            height: 20px;
+            accent-color: #2980b9;
+            margin: 0;
+        }
+    </style>
+</head>
+<body>
+    <!-- ================= 已按需求注释：标题 =================
+    <header>
+        <h1>声音示波器</h1>
+        <p>打开即自动采集 · 波形显示最近 60 秒</p>
+    </header>
+    ==================================================== -->
+
+    <div class="container">
+        <!-- 默认隐藏频谱：类名先写在标签上，避免脚本执行前闪一下两张图 -->
+        <div class="oscilloscope-container spec-hidden">
+            <div class="canvas-container">
+                <!-- 波形图标题已按需求隐藏
+                <div class="canvas-title">波形图<small>最近 60 秒</small></div>
+                -->
+                <canvas id="waveform"></canvas>
+            </div>
+            <div class="canvas-container">
+                <!-- 频谱图标题已改为画在画布内，不再单独占用高度
+                <div class="canvas-title">频谱图<small>实时</small></div>
+                -->
+                <canvas id="spectrum"></canvas>
+            </div>
+        </div>
+
+        <!-- ================= 已按需求注释：频率 / 响度 / 统计 / 控制面板 / 使用说明 =================
+        <div class="data-display">
+            <div class="data-item" data-type="frequency">
+                <div class="data-label">频率</div>
+                <div class="data-value" id="frequency-value">0<span class="data-unit">Hz</span></div>
+                <div class="frequency-bar" id="frequency-bar" style="width: 0%"></div>
+            </div>
+            <div class="data-item" data-type="loudness">
+                <div class="data-label">响度</div>
+                <div class="data-value" id="loudness-value">--<span class="data-unit">dB</span></div>
+                <div class="frequency-bar" id="loudness-bar" style="width: 0%"></div>
+            </div>
+        </div>
+
+        <div class="stats-display" data-type="average">
+            <div class="stats-grid">
+                <div class="stat-item">
+                    <div class="data-label">最大响度</div>
+                    <div class="data-value" id="max-loudness">--<span class="data-unit">dB</span></div>
+                </div>
+                <div class="stat-item">
+                    <div class="data-label">最小响度</div>
+                    <div class="data-value" id="min-loudness">--<span class="data-unit">dB</span></div>
+                </div>
+                <div class="stat-item">
+                    <div class="data-label">平均噪音</div>
+                    <div class="data-value" id="average-loudness">--<span class="data-unit">dB</span></div>
+                    <div id="noise-level" class="noise-level noise-quiet">--</div>
+                </div>
+            </div>
+            <button id="resetBtn" class="btn btn-reset btn-block">重置最大值 / 最小值</button>
+        </div>
+
+        <div class="controls">
+            <div class="control-group">
+                <label class="control-label" for="calibration">分贝校准值</label>
+                <input type="number" id="calibration" class="calibration-input" value="0" step="1">
+                <small>输入正值增加分贝值，输入负值减少分贝值</small>
+            </div>
+
+            <button id="retryBtn" class="btn" style="display:none">重新授权麦克风</button>
+
+            <div id="status" class="status status-inactive">
+                <span class="status-dot"></span><span id="statusText">正在启动…</span>
+            </div>
+        </div>
+
+        <div class="instructions">
+            <h3>使用说明</h3>
+            <ul>
+                <li>打开或刷新页面即自动开始采集，浏览器弹窗请求麦克风权限时请选择"允许"</li>
+                <li>波形图记录最近 60 秒的声音包络，纵轴自动适应窗口内的最大幅值</li>
+                <li>频谱图显示当前瞬间不同频率的能量分布</li>
+                <li>最大 / 最小响度为本次打开以来的极值</li>
+            </ul>
+        </div>
+        ========================================================================================= -->
+    </div>
+
+    <!-- ================= 输入设备选择 ================= -->
+    <button id="devBtn" title="选择输入设备" aria-label="选择输入设备">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2z"/></svg>
+    </button>
+    <button id="fsBtn" title="全屏" aria-label="全屏">
+        <svg class="ico-enter" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>
+        </svg>
+        <svg class="ico-exit" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/>
+        </svg>
+    </button>
+    <button id="specBtn" class="off" title="显示频谱图" aria-label="显示或隐藏频谱图">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="10" width="4" height="11" rx="1.4"/>
+            <rect x="10" y="3.5" width="4" height="17.5" rx="1.4"/>
+            <rect x="17" y="13" width="4" height="8" rx="1.4"/>
+        </svg>
+    </button>
+    <div id="devMask" class="dev-mask"></div>
+    <div id="devSheet" class="dev-sheet">
+        <div class="dev-head">
+            <span id="devHead">输入设备</span>
+            <span class="dev-head-right">
+                <button id="devRefresh">刷新</button>
+                <button id="devClose">完成</button>
+            </span>
+        </div>
+        <div id="devList"></div>
+        <label class="dev-toggle">
+            <span class="dev-toggle-text">
+                <b>通话模式</b>
+                <i>改用通话音频通路，安卓上常常只有这样才会切到耳机 / 蓝牙麦；会同时开启降噪和自动增益</i>
+            </span>
+            <input type="checkbox" id="commToggle">
+        </label>
+        <div id="devNote" class="dev-note"></div>
+        <div id="devWarn" class="dev-warn" style="display:none"></div>
+        <div id="devLevel" class="dev-level">
+            <span>当前输入电平</span>
+            <span class="bar"><i id="devLevelBar"></i></span>
+            <b id="devLevelNum">--</b>
+        </div>
+        <details class="dev-details">
+            <summary>浏览器原始设备列表（排查用）</summary>
+            <pre id="devRaw" class="dev-raw"></pre>
+        </details>
+    </div>
+
+    <!-- ================= 已按需求注释：放大视图 =================
+    <div class="overlay" id="overlay">
+        <div class="overlay-content">
+            <button class="close-btn" id="closeOverlay">×</button>
+            <div class="overlay-title" id="overlayTitle">项目详情</div>
+            <canvas class="overlay-canvas" id="overlayCanvas"></canvas>
+            <div class="overlay-data" id="overlayData">0</div>
+            <div class="overlay-description" id="overlayDescription">详细描述信息</div>
+        </div>
+    </div>
+    ======================================================== -->
+
+    <!-- ================= 已按需求注释：页脚 =================
+    <footer>
+        <p>声音示波器 &copy; 2025 Einstein | 使用 Web Audio API 构建</p>
+    </footer>
+    ==================================================== -->
+
+    <script>
+    document.addEventListener('DOMContentLoaded', function () {
+        /* ================= Canvas 准备（含高清屏适配） ================= */
+        function makeTarget(el) {
+            return {
+                el: el,
+                ctx: el.getContext('2d'),
+                w: 1,
+                h: 1,
+                gradient: null,
+                binMin: new Float32Array(4096),
+                binMax: new Float32Array(4096)
+            };
+        }
+
+        const waveT = makeTarget(document.getElementById('waveform'));
+        const specT = makeTarget(document.getElementById('spectrum'));
+
+        let resizeSeq = 0;      // 每次真正改画布尺寸就 +1，静态画面据此判断要不要重绘
+
+        function resizeTarget(t) {
+            const rect = t.el.getBoundingClientRect();
+            if (rect.width < 1 || rect.height < 1) return;
+            const dpr = window.devicePixelRatio || 1;
+            const nw = Math.round(rect.width);
+            const nh = Math.round(rect.height);
+            const pw = Math.round(nw * dpr);
+            const ph = Math.round(nh * dpr);
+            if (t.w === nw && t.h === nh && t.el.width === pw && t.el.height === ph) return;
+
+            t.w = nw;
+            t.h = nh;
+            t.el.width = pw;
+            t.el.height = ph;
+            t.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            resizeSeq++;        // 改宽高会清空画布，得重画一帧
+
+            const g = t.ctx.createLinearGradient(0, t.h, 0, 0);
+            g.addColorStop(0, '#3498db');
+            g.addColorStop(1, '#2ecc71');
+            t.gradient = g;
+        }
+
+        function resizeAll() {
+            resizeTarget(waveT);
+            resizeTarget(specT);
+        }
+
+        window.addEventListener('resize', resizeAll);
+        if (window.ResizeObserver) {
+            const ro = new ResizeObserver(function () { resizeAll(); });
+            ro.observe(waveT.el);
+            ro.observe(specT.el);
+        }
+        resizeAll();
+
+        /* 画在画布内的标题：不占额外高度 */
+        function drawCaption(ctx, text, x, y, align) {
+            ctx.font = '600 13px "Segoe UI", Arial, sans-serif';
+            ctx.textAlign = align;
+            ctx.textBaseline = 'top';
+            const tw = ctx.measureText(text).width;
+            const left = align === 'right' ? x - tw - 6 : x - 6;
+            ctx.fillStyle = 'rgba(250, 251, 252, 0.82)';
+            ctx.fillRect(left, y - 2, tw + 12, 20);
+            ctx.fillStyle = 'rgba(44, 62, 80, 0.5)';
+            ctx.fillText(text, x, y);
+        }
+
+        /* ================= 音频状态 ================= */
+        let audioContext = null;
+        let analyser = null;
+        let mediaStream = null;
+        let sourceNode = null;          // MediaStreamSource，换设备时要重连
+        let currentDeviceId = '';       // 浏览器实际报出来的输入设备
+        let pinnedId = '';              // 用户点名指定的设备；空串 = 跟随系统路由
+        let commMode = false;           // true = 走通话音频通路（安卓上常是唯一能用耳机麦的通路）
+        try {
+            pinnedId = localStorage.getItem('micDeviceId') || '';
+            commMode = localStorage.getItem('micCommMode') === '1';
+        } catch (e) { }
+        let waveformDataArray = null;
+        let spectrumDataArray = null;
+        let bufferLength = 0;
+        let starting = false;
+
+        // 界面提示直接画在波形图上（页面只保留两张图）
+        let hintText = '';
+        let hintColor = '#e67e22';
+
+        /* ================= 60 秒滚动历史 ================= */
+        const HISTORY_MS = 60000;
+        const HIST_CAP = 12000;
+        const histT = new Float64Array(HIST_CAP);
+        const histMin = new Float32Array(HIST_CAP);
+        const histMax = new Float32Array(HIST_CAP);
+        let histIdx = 0;
+        let histLen = 0;
+
+        function pushHistory(t, mn, mx) {
+            histT[histIdx] = t;
+            histMin[histIdx] = mn;
+            histMax[histIdx] = mx;
+            histIdx = (histIdx + 1) % HIST_CAP;
+            if (histLen < HIST_CAP) histLen++;
+        }
+
+        /* 多窗口最大值的窗口边界（频谱峰值线用） */
+        const WINDOW_SECONDS = [5, 10, 15, 30, 40, 60];
+
+        /* ================= 采集参数 ================= */
+        // 安卓的路由由 AudioSource 决定：通话通路（VOICE_COMMUNICATION）才会用到耳机 / 蓝牙麦，
+        // 关掉全部音频处理时 Chrome 走 MIC 源，插着耳机也可能仍然用内置麦。
+        function audioConstraints(deviceId) {
+            const c = {
+                echoCancellation: commMode,
+                noiseSuppression: commMode,
+                autoGainControl: commMode
+            };
+            if (deviceId) c.deviceId = { exact: deviceId };
+            return c;
+        }
+
+        function savePrefs() {
+            try {
+                if (pinnedId) localStorage.setItem('micDeviceId', pinnedId);
+                else localStorage.removeItem('micDeviceId');
+                localStorage.setItem('micCommMode', commMode ? '1' : '0');
+            } catch (e) { }
+        }
+
+        /* ================= 启动采集 ================= */
+        async function initAudio() {
+            if (starting) return;
+
+            // 手机浏览器只在 https / localhost 下开放麦克风；用局域网 IP（http://192.168.x.x）打开时
+            // mediaDevices 整个是 undefined，提前说清楚，别让它报“Cannot read properties…”
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                const localish = location.protocol === 'https:' ||
+                    location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+                hintText = localish
+                    ? '这个浏览器不支持录音，换 Chrome / Edge 再试'
+                    : '当前地址不能录音：手机浏览器只在 https 或 localhost 下开放麦克风，用局域网 IP 打开会被禁用';
+                hintColor = '#c0392b';
+                return;
+            }
+
+            starting = true;
+            hintText = '正在请求麦克风权限…';
+            hintColor = '#e67e22';
+
+            try {
+                // 默认跟随系统：插上耳机后系统把输入切过去，网页跟着用耳机麦
+                if (pinnedId) {
+                    try {
+                        mediaStream = await navigator.mediaDevices.getUserMedia({
+                            audio: audioConstraints(pinnedId),
+                            video: false
+                        });
+                        currentDeviceId = pinnedId;
+                    } catch (e) {
+                        mediaStream = null;     // 记忆的设备不在了，退回跟随系统
+                        pinnedId = '';
+                        savePrefs();
+                    }
+                }
+                if (!mediaStream) {
+                    mediaStream = await navigator.mediaDevices.getUserMedia({
+                        audio: audioConstraints(''),
+                        video: false
+                    });
+                }
+
+                if (audioContext) { try { audioContext.close(); } catch (e) { } }   // 重试时先释放旧上下文
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 2048;
+                analyser.smoothingTimeConstant = 0.75;
+                analyser.minDecibels = -100;
+                analyser.maxDecibels = 0;
+
+                bufferLength = analyser.frequencyBinCount;
+                waveformDataArray = new Uint8Array(analyser.fftSize);
+                spectrumDataArray = new Uint8Array(bufferLength);
+                initPeakHold();
+
+                const source = audioContext.createMediaStreamSource(mediaStream);
+                source.connect(analyser);
+                sourceNode = source;
+
+                if (!currentDeviceId) {
+                    const tr = mediaStream.getAudioTracks()[0];
+                    const st = tr && tr.getSettings ? tr.getSettings() : null;
+                    if (st && st.deviceId) currentDeviceId = st.deviceId;
+                }
+
+                await resume();
+                refreshDeviceButton();
+                countInputs().then(function (n) { if (n > 0) lastInputs = n; });
+            } catch (error) {
+                console.error('无法访问麦克风:', error);
+                hintText = error.name === 'NotAllowedError' ? '麦克风权限被拒绝，点击页面重试'
+                    : error.name === 'NotFoundError' ? '未检测到麦克风设备'
+                    : error.name === 'NotReadableError' ? '麦克风被其他应用占用，关掉通话/录音后点一下页面重试'
+                    : error.name === 'SecurityError' ? '浏览器禁止了录音：需要 https 或 localhost 打开'
+                    : '无法访问麦克风：' + error.message;
+                hintColor = '#c0392b';
+            } finally {
+                starting = false;
+            }
+        }
+
+        // 浏览器自动播放策略可能挂起 AudioContext，任意交互后恢复
+        async function resume() {
+            if (!audioContext) return;
+            if (audioContext.state === 'suspended') {
+                try { await audioContext.resume(); } catch (e) { /* 等待用户手势 */ }
+            }
+            if (audioContext.state === 'running') {
+                hintText = '';
+            } else {
+                hintText = '点击页面任意位置开始采集';
+                hintColor = '#e67e22';
+            }
+        }
+
+        function onUserGesture(e) {
+            autoFullscreen(e);      // 首次触摸顺便进全屏，浏览器要求全屏必须由用户触发
+            keepAwake();
+            if (!analyser) {
+                if (!starting) initAudio();
+            } else {
+                resume();
+            }
+        }
+
+        ['pointerdown', 'keydown', 'touchstart'].forEach(function (evt) {
+            document.addEventListener(evt, onUserGesture, { passive: true });
+        });
+
+        /* ================= 全屏 ================= */
+        const fsBtn = document.getElementById('fsBtn');
+        const rootEl = document.documentElement;
+
+        function fsElement() {
+            return document.fullscreenElement || document.webkitFullscreenElement || null;
+        }
+
+        function fsSupported() {
+            return !!(rootEl.requestFullscreen || rootEl.webkitRequestFullscreen);
+        }
+
+        function syncFsBtn() {
+            fsBtn.classList.toggle('on', !!fsElement());
+            fsBtn.title = fsElement() ? '退出全屏' : '全屏';
+        }
+
+        async function enterFullscreen() {
+            if (fsElement()) return true;
+            try {
+                if (rootEl.requestFullscreen) await rootEl.requestFullscreen({ navigationUI: 'hide' });
+                else if (rootEl.webkitRequestFullscreen) rootEl.webkitRequestFullscreen();
+                else return false;
+                return true;
+            } catch (e) {
+                return false;       // 没有用户手势 / 被策略拒绝
+            }
+        }
+
+        async function exitFullscreen() {
+            try {
+                if (document.exitFullscreen) await document.exitFullscreen();
+                else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+            } catch (e) { }
+        }
+
+        // 只自动试一次；点在按钮上的那次交给按钮自己处理，避免“刚进去又被点出来”
+        let fsAutoTried = false;
+        function autoFullscreen(e) {
+            if (fsAutoTried || fsElement() || !fsSupported()) return;
+            const t = e && e.target;
+            if (t && t.closest && t.closest('button')) return;
+            fsAutoTried = true;
+            enterFullscreen();
+        }
+
+        fsBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            if (fsElement()) { exitFullscreen(); return; }
+            if (!fsSupported()) {
+                hintText = '这个浏览器不支持网页全屏';
+                hintColor = '#e67e22';
+                return;
+            }
+            fsAutoTried = true;
+            enterFullscreen().then(function (ok) {
+                if (!ok) {
+                    hintText = '全屏被浏览器拒绝，请再点一次';
+                    hintColor = '#e67e22';
+                }
+            });
+        });
+
+        ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (evt) {
+            document.addEventListener(evt, function () {
+                syncFsBtn();
+                resizeAll();        // 进出全屏后可视高度变了，两张图重算尺寸
+                setTimeout(resizeAll, 150);     // 地址栏收起的动画结束后再量一次
+            });
+        });
+        syncFsBtn();
+
+        /* ===== 屏幕常亮：手机上盯着波形看时别自动熄屏 ===== */
+        let wakeLock = null;
+
+        async function keepAwake() {
+            if (!('wakeLock' in navigator)) return;
+            try {
+                if (!wakeLock || wakeLock.released) {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                    wakeLock.addEventListener('release', function () { wakeLock = null; });
+                }
+            } catch (e) { /* 不支持或被省电策略拦下，忽略 */ }
+        }
+
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible') keepAwake();
+        });
+
+        /* ===== 频谱图显隐（默认隐藏，只留波形） ===== */
+        const specBtn = document.getElementById('specBtn');
+        const oscBox = document.querySelector('.oscilloscope-container');
+        let specHidden = true;          // 默认隐藏
+        try {
+            const saved = localStorage.getItem('specHidden');
+            specHidden = saved === null ? true : saved === '1';
+        } catch (e) { }
+
+        function applySpecHidden() {
+            oscBox.classList.toggle('spec-hidden', specHidden);
+            specBtn.classList.toggle('off', specHidden);
+            specBtn.title = specHidden ? '显示频谱图' : '隐藏频谱图';
+            // display 切换后尺寸会变，频谱从 none 回来时量到的是 0，必须补量几次
+            resizeAll();
+            requestAnimationFrame(resizeAll);
+            setTimeout(resizeAll, 120);
+        }
+
+        specBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            specHidden = !specHidden;
+            try { localStorage.setItem('specHidden', specHidden ? '1' : '0'); } catch (err) { }
+            // 隐藏期间没有累计峰值，重新打开时从这一刻开始攒，避免显示冻结的旧曲线
+            if (!specHidden) {
+                if (spectrumDataArray) spectrumDataArray.fill(0);
+                initPeakHold();
+            }
+            applySpecHidden();
+        });
+
+        applySpecHidden();
+
+        /* ================= 输入设备选择 ================= */
+        const devBtn = document.getElementById('devBtn');
+        const devMask = document.getElementById('devMask');
+        const devSheet = document.getElementById('devSheet');
+        const devList = document.getElementById('devList');
+        const devHead = document.getElementById('devHead');
+        const devNote = document.getElementById('devNote');
+        const devWarn = document.getElementById('devWarn');
+        const devLevelBar = document.getElementById('devLevelBar');
+        const devLevelNum = document.getElementById('devLevelNum');
+        const devRaw = document.getElementById('devRaw');
+        const devClose = document.getElementById('devClose');
+        const devRefresh = document.getElementById('devRefresh');
+        const commToggle = document.getElementById('commToggle');   // 放在这里：openDeviceSheet 里要用
+        let switching = false;      // 防止连续点两下设备
+        let lastDevices = [];       // 最近一次 enumerateDevices 的原始结果
+        let lastSwapWarn = '';      // 设备指定被系统忽略时的说明
+
+        function deviceLabel(d, i) {
+            let name = (d.label || '').trim() || ('麦克风 ' + (i + 1));
+            // Chrome 桌面会多出「系统默认 / 通讯设备」两个虚拟条目，其实是同一个物理麦克风
+            if (d.deviceId === 'default' && !/默认|default/i.test(name)) name += '（系统默认）';
+            else if (d.deviceId === 'communications' && !/通讯|communications/i.test(name)) name += '（通讯设备）';
+            return name;
+        }
+
+        function canEnumerate() {
+            return !!(navigator.mediaDevices && navigator.mediaDevices.enumerateDevices);
+        }
+
+        function idLabel(id) {
+            if (!id) return '默认';
+            const hit = lastDevices.filter(function (d) { return d.deviceId === id; })[0];
+            return (hit && hit.label && hit.label.trim()) || (id.slice(0, 6) + '…');
+        }
+
+        /* 实时电平：面板开着时每 150ms 取一次时域数据，算 RMS。
+           换设备后一边摩擦机身 / 一边对着耳机麦说话，看数字变化就知道在用哪支麦。 */
+        let levelTimer = 0;
+        let levelBuf = null;
+        let levelHold = 0;          // 峰值保持，避免数字跳得看不清
+
+        function startLevelMeter() {
+            stopLevelMeter();
+            levelHold = 0;
+            if (!analyser) { devLevelNum.textContent = '--'; devLevelBar.style.width = '0%'; return; }
+            if (!levelBuf || levelBuf.length !== analyser.fftSize) levelBuf = new Uint8Array(analyser.fftSize);
+            levelTimer = setInterval(function () {
+                if (!analyser || !devSheet.classList.contains('show')) return;
+                analyser.getByteTimeDomainData(levelBuf);
+                let sum = 0;
+                for (let i = 0; i < levelBuf.length; i++) {
+                    const v = (levelBuf[i] - 128) / 128;
+                    sum += v * v;
+                }
+                const rms = Math.sqrt(sum / levelBuf.length);
+                levelHold = Math.max(rms, levelHold * 0.82);      // 快涨慢落
+                const db = levelHold > 1e-6 ? 20 * Math.log10(levelHold) : -120;
+                const pct = Math.max(0, Math.min(100, (db + 80) / 80 * 100));
+                devLevelBar.style.width = pct.toFixed(1) + '%';
+                devLevelNum.textContent = (db <= -119 ? '静音' : db.toFixed(1) + ' dB');
+            }, 150);
+        }
+
+        function stopLevelMeter() {
+            if (levelTimer) { clearInterval(levelTimer); levelTimer = 0; }
+        }
+
+        // 原始列表：把 kind 用 JSON.stringify 打出来，空 kind / 未知类型一眼可见
+        function renderRawDump() {
+            if (!devRaw) return;
+            let head = '';
+            try {
+                const sc = navigator.mediaDevices.getSupportedConstraints();
+                head = '支持 deviceId 约束：' + (sc.deviceId ? '是' : '否') +
+                    '　groupId：' + (sc.groupId ? '是' : '否') + '\n\n';
+            } catch (e) { }
+            const lines = lastDevices.map(function (d, i) {
+                const kind = JSON.stringify(d.kind || '');
+                const label = d.label ? '"' + d.label.trim() + '"' : '(无名)';
+                const id = d.deviceId ? d.deviceId.slice(0, 8) : '(空)';
+                const grp = d.groupId ? d.groupId.slice(0, 6) : '(空)';
+                return '[' + i + '] ' + kind + '  ' + label + '\n     id=' + id + '  gid=' + grp;
+            });
+            devRaw.textContent = head + (lines.join('\n') || '(空)');
+        }
+
+        // 右上角按钮：设备多于一个时点个小蓝点，提示可以切换
+        async function refreshDeviceButton() {
+            if (!canEnumerate()) { devBtn.classList.remove('multi'); return; }
+            try {
+                const list = await navigator.mediaDevices.enumerateDevices();
+                const n = list.filter(function (d) {
+                    return d.kind === 'audioinput' || d.kind === 'audio' || !d.kind;
+                }).length;
+                devBtn.classList.toggle('multi', n > 1);
+            } catch (e) { devBtn.classList.remove('multi'); }
+        }
+
+        function closeDeviceSheet() {
+            devSheet.classList.remove('show');
+            devMask.classList.remove('show');
+            stopLevelMeter();
+        }
+
+        let sheetToken = 0;         // 连续点开面板时只渲染最后一次
+
+        async function openDeviceSheet() {
+            const token = ++sheetToken;
+            devMask.classList.add('show');
+            devSheet.classList.add('show');
+            devList.innerHTML = '';
+            commToggle.checked = commMode;
+            devHead.textContent = '输入设备';
+            devNote.textContent = '正在读取设备…';
+
+            if (!canEnumerate()) {
+                devNote.textContent = '当前地址不能读取设备列表：手机浏览器只在 https 或 localhost 下开放麦克风和设备枚举，用局域网 IP（http://192.168.x.x）打开时会受限。';
+                devLevelNum.textContent = '--';
+                devLevelBar.style.width = '0%';
+                return;
+            }
+
+            let inputs = [];
+            let totalCount = 0;
+            let outputCount = 0;
+            let videoCount = 0;
+            let otherCount = 0;
+            let rawInputCount = 0;
+            try {
+                const all = await navigator.mediaDevices.enumerateDevices();
+                if (token !== sheetToken) return;       // 已经又点了一次，丢弃这次结果
+                lastDevices = all;
+                totalCount = all.length;
+                // 标准是 audioinput，老内核给 'audio'，有些机型/WebView 给空 kind 的占位项，
+                // 三种都当输入列出来 —— 宁可多列一条，也不把耳机麦藏掉
+                const rawInputs = all.filter(function (d) {
+                    return d.kind === 'audioinput' || d.kind === 'audio' || !d.kind;
+                });
+                rawInputCount = rawInputs.length;
+                // 同一个 deviceId 只留一条：Chrome 常同时给「default」别名和具体设备
+                const seen = {};
+                inputs = rawInputs.filter(function (d) {
+                    const key = d.deviceId ? d.deviceId : 'blank-' + rawInputs.indexOf(d);
+                    if (seen[key]) return false;
+                    seen[key] = true;
+                    return true;
+                });
+                outputCount = all.filter(function (d) { return d.kind === 'audiooutput'; }).length;
+                videoCount = all.filter(function (d) { return d.kind === 'videoinput'; }).length;
+                otherCount = totalCount - rawInputCount - outputCount - videoCount;
+            } catch (e) {
+                devNote.textContent = '读取设备列表失败：' + e.message;
+                return;
+            }
+
+            devHead.textContent = '输入设备 · ' + inputs.length + ' 个';
+            renderRawDump();       // 先给原始列表，后面即使提前返回也能看到
+            startLevelMeter();
+
+            if (!inputs.length) {
+                devNote.textContent = '浏览器返回 ' + totalCount + ' 项，里面没有音频输入设备。' +
+                    '可能是尚未授权麦克风，或系统把设备隐藏了；授权后点「刷新」再看。';
+                return;
+            }
+
+            // 正在用的设备：优先看音轨的 settings，其次看 getUserMedia 时指定的 id
+            let activeId = currentDeviceId;
+            if (mediaStream) {
+                const track = mediaStream.getAudioTracks()[0];
+                const s = track && track.getSettings ? track.getSettings() : null;
+                if (s && s.deviceId) activeId = s.deviceId;
+            }
+
+            // 有些浏览器把在用设备报成 "default" 或空串，这时退回标记第一项
+            let activeIdx = -1;
+            for (let i = 0; i < inputs.length; i++) {
+                if (inputs[i].deviceId === activeId) { activeIdx = i; break; }
+            }
+            if (activeIdx < 0 && (!activeId || activeId === 'default')) activeIdx = 0;
+
+            // 第一项：不指定设备，交给系统做路由；插拔耳机时系统自己切，网页跟着走
+            let nowLabel = '';
+            if (mediaStream) {
+                const cur = mediaStream.getAudioTracks()[0];
+                const curSet = cur && cur.getSettings ? cur.getSettings() : null;
+                if (curSet && curSet.deviceId) {
+                    const hit = inputs.filter(function (d) { return d.deviceId === curSet.deviceId; })[0];
+                    if (hit && hit.label) nowLabel = hit.label.trim();
+                }
+            }
+
+            const sysItem = document.createElement('button');
+            sysItem.type = 'button';
+            sysItem.className = 'dev-item' + (pinnedId ? '' : ' on');
+            const sysName = document.createElement('span');
+            sysName.textContent = '跟随系统';
+            sysItem.appendChild(sysName);
+            if (!pinnedId && nowLabel) {
+                const sub = document.createElement('span');
+                sub.className = 'sub';
+                sub.textContent = '当前：' + nowLabel;
+                sysItem.appendChild(sub);
+            }
+            if (!pinnedId) {
+                const sysTick = document.createElement('span');
+                sysTick.className = 'tick';
+                sysTick.textContent = '✓';
+                sysItem.appendChild(sysTick);
+            }
+            sysItem.addEventListener('click', function () {
+                // 已经跟随系统时再点一次 = 强制重建录音流，插拔耳机后手动兜底用
+                selectDevice('system');
+            });
+            devList.appendChild(sysItem);
+
+            inputs.forEach(function (d, i) {
+                const item = document.createElement('button');
+                item.className = 'dev-item' + (pinnedId && i === activeIdx ? ' on' : '');
+                item.type = 'button';
+
+                const name = document.createElement('span');
+                name.textContent = deviceLabel(d, i);
+                item.appendChild(name);
+
+                if (pinnedId && i === activeIdx) {
+                    const tick = document.createElement('span');
+                    tick.className = 'tick';
+                    tick.textContent = '✓';
+                    item.appendChild(tick);
+                }
+
+                item.addEventListener('click', function () {
+                    if (pinnedId && i === activeIdx) { closeDeviceSheet(); return; }
+                    selectDevice(d.deviceId);
+                });
+                devList.appendChild(item);
+            });
+
+            // 把浏览器实际返回的项数也写出来：数字对不上时，是浏览器没给，不是列表漏了
+            let count = '浏览器返回 ' + totalCount + ' 项：音频输入 ' + inputs.length + ' 个';
+            if (rawInputCount > inputs.length) count += '（' + (rawInputCount - inputs.length) + ' 条重复别名已合并）';
+            if (outputCount) count += '、音频输出 ' + outputCount + ' 个（不列）';
+            if (videoCount) count += '、摄像头 ' + videoCount + ' 个';
+            if (otherCount > 0) count += '、未知类型 ' + otherCount + ' 个';
+            count += '。';
+            if (!mediaStream) count += '尚未取得麦克风权限，设备名会是空的。';
+
+            let tail;
+            if (inputs.length === 1) {
+                tail = '系统只向浏览器暴露了 1 个输入设备（可能是还没插耳机，或浏览器按权限只给当前默认设备）。插上耳机 / 蓝牙麦后点「刷新」即可看到新设备。';
+            } else {
+                tail = '上面就是浏览器能拿到的全部输入设备，点一台即可切换，波形和频谱会从空白重新累积。';
+            }
+            devNote.textContent = count + tail +
+                '插拔耳机后会自动重连一次，也可再点一次「跟随系统」强制重采。仍用内置麦时先打开「通话模式」；' +
+                '若插拔前后「输入」数量没变，说明系统没把这副耳机当成带麦设备。';
+
+            // 上一次切换被系统忽略时，这里明说：请求的和实际用的不是一个
+            if (lastSwapWarn) {
+                devWarn.style.display = '';
+                devWarn.textContent = lastSwapWarn;
+            } else {
+                devWarn.style.display = 'none';
+                devWarn.textContent = '';
+            }
+        }
+
+        async function selectDevice(deviceId, keepOpen) {
+            if (!audioContext || !analyser) {
+                hintText = '麦克风还没就绪，请先允许权限';
+                hintColor = '#e67e22';
+                closeDeviceSheet();
+                return;
+            }
+            if (switching) return;          // 连点两下时只处理第一次
+            switching = true;
+            if (!keepOpen) closeDeviceSheet();
+
+            // 'system' / 'default' / 空 = 不指定设备，交给系统路由
+            const target = (deviceId === 'system' || deviceId === 'default' || !deviceId) ? '' : deviceId;
+            const constraints = {
+                audio: audioConstraints(target),
+                video: false
+            };
+
+            try {
+                // 先拿新流，成功了才停旧的：设备无效时旧麦克风不会被打断
+                const stream = await navigator.mediaDevices.getUserMedia(constraints);
+
+                if (mediaStream) {
+                    mediaStream.getTracks().forEach(function (tr) {
+                        tr.onended = null;      // 主动停掉的音轨不算「设备断开」
+                        tr.stop();
+                    });
+                }
+                mediaStream = stream;
+
+                if (sourceNode) {
+                    try { sourceNode.disconnect(); } catch (e) { /* 已断开 */ }
+                }
+                sourceNode = audioContext.createMediaStreamSource(mediaStream);
+                sourceNode.connect(analyser);
+
+                const track = mediaStream.getAudioTracks()[0];
+                let s = track && track.getSettings ? track.getSettings() : null;
+
+                // 点名要了 A，系统却给了 B：再试一次 applyConstraints 纠正
+                // （这是另一条通路，个别机型上 get 时被忽略、apply 时却能生效）
+                if (target && s && s.deviceId && s.deviceId !== target) {
+                    try {
+                        await track.applyConstraints({ deviceId: { exact: target } });
+                        s = track.getSettings ? track.getSettings() : s;
+                    } catch (e) { /* 不支持就保持原样 */ }
+                }
+
+                const actualId = (s && s.deviceId) || '';
+                currentDeviceId = actualId || target || '';
+                pinnedId = target;          // 成功之后才记，失败保持原设备
+                savePrefs();
+
+                // 请求的和实际用的不一致时留个明确说明，避免「点了却没反应」的错觉
+                if (target && actualId && actualId !== target) {
+                    lastSwapWarn = '已请求「' + idLabel(target) + '」，但系统实际给的仍是「' + idLabel(actualId) +
+                        '」。这说明手机的浏览器忽略了设备指定，不是页面没点到——换设备只能靠系统默认路由（跟随系统 + 插拔）或通话模式。';
+                } else {
+                    lastSwapWarn = '';
+                }
+                if (devSheet.classList.contains('show')) {
+                    devWarn.style.display = lastSwapWarn ? '' : 'none';
+                    devWarn.textContent = lastSwapWarn;
+                }
+
+                // 蓝牙/耳机拔掉时音轨会结束，提示一下
+                if (track) {
+                    track.onended = function () {
+                        hintText = '输入设备已断开，点右上角麦克风重新选择';
+                        hintColor = '#e67e22';
+                        refreshDeviceButton();
+                    };
+                }
+
+                // 换了麦克风，历史包络和峰值重新开始，免得两台设备的曲线接在一起
+                histIdx = 0;
+                histLen = 0;
+                axisPeak = 0.02;
+                initPeakHold();
+
+                await resume();
+                refreshDeviceButton();
+            } catch (err) {
+                hintText = err.name === 'OverconstrainedError' || err.name === 'NotFoundError'
+                    ? '这个输入设备不可用了，已保持原设备'
+                    : '切换输入设备失败：' + err.message;
+                hintColor = '#c0392b';
+            } finally {
+                switching = false;
+            }
+        }
+
+        devBtn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            openDeviceSheet();
+        });
+        devMask.addEventListener('click', closeDeviceSheet);
+        devClose.addEventListener('click', closeDeviceSheet);
+        devRefresh.addEventListener('click', function (e) {
+            e.stopPropagation();
+            openDeviceSheet();
+        });
+
+        // 通话模式：换 AudioSource，需要重新取流，面板保持打开以便对比
+        commToggle.checked = commMode;
+        commToggle.addEventListener('change', function () {
+            commMode = commToggle.checked;
+            savePrefs();
+            selectDevice(pinnedId || 'system', true);
+        });
+
+        // Chrome 不会把已经打开的录音流换到新插入的设备上，插拔后必须重建一次流，
+        // 否则通话模式下插有线耳机仍会一直用内置麦（蓝牙能成功是因为它自己会重连 SCO）
+        let lastInputs = 0;
+        let reacquireTimer = 0;
+
+        async function countInputs() {
+            try {
+                const all = await navigator.mediaDevices.enumerateDevices();
+                // 过滤条件和设备列表保持一致（含空 kind 的占位项），否则插拔时数量可能没变化，重连不触发
+                return all.filter(function (d) {
+                    return d.kind === 'audioinput' || d.kind === 'audio' || !d.kind;
+                }).length;
+            } catch (e) {
+                return -1;
+            }
+        }
+
+        function scheduleReacquire() {
+            clearTimeout(reacquireTimer);
+            reacquireTimer = setTimeout(async function () {
+                if (pinnedId || !audioContext || switching) return;
+                const keep = devSheet.classList.contains('show');
+                await selectDevice('system', keep);
+                if (devSheet.classList.contains('show')) openDeviceSheet();
+            }, 900);        // 插拔后系统切换路由需要一点时间，等稳了再取流
+        }
+
+        async function onDeviceChange() {
+            refreshDeviceButton();
+            if (devSheet.classList.contains('show')) openDeviceSheet();
+            if (!canEnumerate()) return;
+            const n = await countInputs();
+            if (n > 0 && n !== lastInputs) scheduleReacquire();
+            lastInputs = n;
+        }
+
+        if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+            navigator.mediaDevices.addEventListener('devicechange', onDeviceChange);
+        } else if (navigator.mediaDevices && navigator.mediaDevices.ondevicechange !== undefined) {
+            navigator.mediaDevices.ondevicechange = onDeviceChange;
+        }
+
+        /* ================= 采样 ================= */
+        function sampleAudio(now) {
+            analyser.getByteTimeDomainData(waveformDataArray);
+            // 频谱关掉时不做频域读取，也不要累计峰值：省掉一次 FFT，安卓上省电明显
+            if (!specHidden) {
+                analyser.getByteFrequencyData(spectrumDataArray);
+                updatePeakHold(now);
+            }
+
+            let mn = 1, mx = -1;
+            for (let i = 0; i < waveformDataArray.length; i++) {
+                const v = (waveformDataArray[i] - 128) / 128;
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+            pushHistory(now, mn, mx);
+        }
+
+        /* ================= 纵轴自适应 ================= */
+        let axisPeak = 0.02;   // 当前纵轴满刻度（线性幅值 0~1）
+        let lastFrame = 0;
+        const repeatTickBuf = [];     // 复用，避免每帧新建数组
+
+        function updateAxisPeak(peak, dt) {
+            const target = Math.max(peak, 0.005);           // 防止静音时无限放大
+            const tau = target > axisPeak ? 90 : 1600;      // 快涨慢落
+            axisPeak += (target - axisPeak) * (1 - Math.exp(-dt / tau));
+            if (axisPeak < 0.005) axisPeak = 0.005;
+        }
+
+        /* ================= 波形绘制 ================= */
+        function drawWaveform(t, now) {
+            const ctx = t.ctx, w = t.w, h = t.h;
+            const narrow = w < 520;
+            // 顶部留 36px：左上角那个麦克风按钮压在这里，别让刻度数字被挡住
+            const plotTop = 36;
+            const plotBottom = h - 20;      // 底部留给时间刻度
+            const mid = (plotTop + plotBottom) / 2;
+            const scaleH = (plotBottom - plotTop) / 2 * 0.96;
+
+            ctx.fillStyle = '#fafbfc';
+            ctx.fillRect(0, 0, w, h);
+
+            /* --- 1. 把历史数据聚合到像素列 --- */
+            const nBins = Math.max(1, Math.min(Math.floor(w), t.binMin.length));
+            t.binMin.fill(Infinity, 0, nBins);
+            t.binMax.fill(-Infinity, 0, nBins);
+
+            const startT = now - HISTORY_MS;
+            let hasData = false;
+            let windowPeak = 0;
+
+            if (histLen > 0) {
+                const startIdx = (histIdx - histLen + HIST_CAP) % HIST_CAP;
+                for (let i = 0; i < histLen; i++) {
+                    const k = (startIdx + i) % HIST_CAP;
+                    const time = histT[k];
+                    if (time < startT) continue;
+                    let b = Math.floor((time - startT) / HISTORY_MS * nBins);
+                    if (b < 0) b = 0;
+                    if (b >= nBins) b = nBins - 1;
+
+                    const lo = histMin[k], hi = histMax[k];
+                    if (lo < t.binMin[b]) t.binMin[b] = lo;
+                    if (hi > t.binMax[b]) t.binMax[b] = hi;
+
+                    const a = Math.max(Math.abs(lo), Math.abs(hi));
+                    if (a > windowPeak) windowPeak = a;
+                    hasData = true;
+                }
+            }
+
+            /* --- 2. 更新纵轴刻度 --- */
+            if (hasData) updateAxisPeak(windowPeak, Math.max(now - lastFrame, 1));
+            lastFrame = now;
+
+            const yFor = function (v) {
+                let n = v / axisPeak;
+                if (n > 1) n = 1;
+                if (n < -1) n = -1;
+                return mid - n * scaleH;
+            };
+
+            /* --- 3. 网格与刻度（两个方向都加密） --- */
+            ctx.lineWidth = 1;
+
+            // 竖线：每 5 秒一条细线
+            ctx.strokeStyle = 'rgba(44, 62, 80, 0.14)';
+            ctx.beginPath();
+            for (let s = 5; s < 60; s += 5) {
+                const x = Math.round(w * (1 - s / 60)) + 0.5;
+                ctx.moveTo(x, plotTop);
+                ctx.lineTo(x, plotBottom);
+            }
+            ctx.stroke();
+
+            // 竖线：每 15 秒加深一点，便于定位
+            ctx.strokeStyle = 'rgba(44, 62, 80, 0.28)';
+            ctx.beginPath();
+            for (let s = 15; s < 60; s += 15) {
+                const x = Math.round(w * (1 - s / 60)) + 0.5;
+                ctx.moveTo(x, plotTop);
+                ctx.lineTo(x, plotBottom);
+            }
+            ctx.stroke();
+
+            // 横线：每 1/4 满刻度一条
+            ctx.strokeStyle = 'rgba(44, 62, 80, 0.15)';
+            ctx.beginPath();
+            for (let i = -3; i <= 3; i++) {
+                const y = Math.round(yFor(axisPeak * i / 4)) + 0.5;
+                ctx.moveTo(0, y);
+                ctx.lineTo(w, y);
+            }
+            ctx.stroke();
+
+            // 零线
+            ctx.strokeStyle = 'rgba(44, 62, 80, 0.4)';
+            ctx.beginPath();
+            ctx.moveTo(0, Math.round(mid) + 0.5);
+            ctx.lineTo(w, Math.round(mid) + 0.5);
+            ctx.stroke();
+
+            // 左轴刻度值：与横线一一对应，逐格标数
+            const axisDec = axisPeak >= 0.1 ? 2 : (axisPeak >= 0.01 ? 3 : 4);
+            const axisFont = (narrow ? 10 : 12) + 'px "Segoe UI", Arial, sans-serif';
+            const axisGap = (plotBottom - plotTop) / 8;      // 每格像素高度
+            const axisStep = axisGap >= 22 ? 1 : 2;          // 太挤时隔一格标一个
+
+            ctx.fillStyle = 'rgba(127, 140, 141, 0.95)';
+            ctx.font = axisFont;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            for (let i = -4; i <= 4; i += axisStep) {
+                const v = axisPeak * i / 4;
+                const text = i === 0 ? '0' : (i > 0 ? '+' : '-') + Math.abs(v).toFixed(axisDec);
+                ctx.fillText(text, 4, yFor(v));
+            }
+
+            /* --- 4. 波形包络（整段一次性填充，避免逐列描边在高分屏上露出白缝） --- */
+            if (hasData) {
+                ctx.fillStyle = '#3498db';
+                ctx.strokeStyle = '#3498db';
+                ctx.lineWidth = 1;
+                ctx.lineJoin = 'round';
+
+                let b = 0;
+                while (b < nBins) {
+                    while (b < nBins && t.binMin[b] === Infinity) b++;
+                    if (b >= nBins) break;
+
+                    let end = b;
+                    while (end + 1 < nBins && t.binMin[end + 1] !== Infinity) end++;
+
+                    // 上沿（从左到右），下沿（从右到左），闭合成一个多边形
+                    ctx.beginPath();
+                    for (let k = b; k <= end; k++) {
+                        const y = yFor(t.binMax[k]);
+                        if (k === b) ctx.moveTo(k, y); else ctx.lineTo(k, y);
+                    }
+                    for (let k = end; k >= b; k--) {
+                        const top = yFor(t.binMax[k]);
+                        const bottom = yFor(t.binMin[k]);
+                        ctx.lineTo(k, Math.max(bottom, top + 0.8));
+                    }
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.stroke();
+
+                    b = end + 1;
+                }
+            }
+
+            /* --- 5. 最近峰值卡片已移除，只保留峰值水平参考线 --- */
+
+            // 峰值水平参考线
+            if (hasData && windowPeak > 1e-5) {
+                const yTop = yFor(windowPeak);
+                const yBottom = yFor(-windowPeak);
+                ctx.setLineDash([3, 3]);
+                ctx.strokeStyle = 'rgba(41, 128, 185, 0.35)';
+                ctx.beginPath();
+                ctx.moveTo(0, yTop + 0.5);
+                ctx.lineTo(w, yTop + 0.5);
+                ctx.moveTo(0, yBottom + 0.5);
+                ctx.lineTo(w, yBottom + 0.5);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+
+            // 每条 15 秒竖线上重复一列纵轴数值：小一号、更淡，先描白边，压在波形上也读得清
+            const repeatTicks = repeatTickBuf;
+            repeatTicks.length = 0;
+            for (let s = 45; s >= 15; s -= 15) {
+                const cx = Math.round(w * (1 - s / 60)) + 5;
+                for (let i = -4; i <= 4; i += axisStep) {
+                    const v = axisPeak * i / 4;
+                    repeatTicks.push({
+                        text: i === 0 ? '0' : (i > 0 ? '+' : '-') + Math.abs(v).toFixed(axisDec),
+                        x: cx,
+                        y: yFor(v)
+                    });
+                }
+            }
+
+            ctx.font = (narrow ? 9 : 10) + 'px "Segoe UI", Arial, sans-serif';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.lineJoin = 'round';
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = 'rgba(252, 253, 254, 0.92)';   // 白色描边，压在波形上也读得清
+            for (let k = 0; k < repeatTicks.length; k++) {
+                ctx.strokeText(repeatTicks[k].text, repeatTicks[k].x, repeatTicks[k].y);
+            }
+            ctx.fillStyle = 'rgba(90, 108, 125, 0.72)';
+            for (let k = 0; k < repeatTicks.length; k++) {
+                ctx.fillText(repeatTicks[k].text, repeatTicks[k].x, repeatTicks[k].y);
+            }
+
+            /* --- 6. 时间刻度：刻度线每 5 秒一根，数值每 15 秒一个 --- */
+            const narrowAxis = w < 520;
+            const tickFont = narrowAxis ? 11 : 12;
+
+            ctx.font = tickFont + 'px "Segoe UI", Arial, sans-serif';
+
+            // 刻度短线：每 5 秒一根（15 秒那几根画长一点）
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = 'rgba(44, 62, 80, 0.22)';
+            ctx.beginPath();
+            for (let s = 60; s >= 0; s -= 5) {
+                if (s % 15 === 0) continue;
+                const x = Math.round(w * (1 - s / 60)) + 0.5;
+                ctx.moveTo(x, plotBottom);
+                ctx.lineTo(x, plotBottom + 3);
+            }
+            ctx.stroke();
+
+            ctx.strokeStyle = 'rgba(44, 62, 80, 0.4)';
+            ctx.beginPath();
+            for (let s = 60; s >= 0; s -= 15) {
+                const x = Math.round(w * (1 - s / 60)) + 0.5;
+                ctx.moveTo(x, plotBottom);
+                ctx.lineTo(x, plotBottom + 5);
+            }
+            ctx.stroke();
+
+            // 数值：每 15 秒一个（加粗一点，稀疏了就该看清）
+            ctx.font = '600 ' + (narrowAxis ? 12 : 13) + 'px "Segoe UI", Arial, sans-serif';
+            ctx.fillStyle = 'rgba(90, 108, 125, 0.95)';
+            ctx.textBaseline = 'bottom';
+            for (let s = 60; s >= 0; s -= 15) {
+                const x = w * (1 - s / 60);
+                const text = s === 0 ? '现在' : '-' + s + 's';
+                ctx.textAlign = s === 60 ? 'left' : (s === 0 ? 'right' : 'center');
+                const px = Math.min(Math.max(x, 6), w - 6);
+                ctx.fillText(text, px, h - 3);
+            }
+
+            /* --- 7. 状态提示 --- */
+            if (hintText) {
+                const maxTextW = w - 28;      // 留出气泡内边距
+                let fs = 15;
+                const setFont = function () {
+                    ctx.font = '600 ' + fs + 'px "Segoe UI", Arial, sans-serif';
+                };
+                setFont();
+                let label = hintText;
+                let textW = ctx.measureText(label).width;
+                // 长提示（各种错误文案）先缩字号，还放不下就截断，别让字跑出画布
+                while (textW > maxTextW && fs > 11) {
+                    fs -= 1;
+                    setFont();
+                    textW = ctx.measureText(label).width;
+                }
+                while (textW > maxTextW && label.length > 1) {
+                    label = label.slice(0, -1);
+                    textW = ctx.measureText(label + '…').width;
+                }
+                if (label !== hintText) label += '…';
+
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                const boxW = Math.min(w - 8, textW + 24);
+                const boxH = Math.round(fs * 2);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+                ctx.beginPath();
+                const bx = w / 2 - boxW / 2, by = mid - boxH / 2;
+                if (ctx.roundRect) {
+                    ctx.roundRect(bx, by, boxW, boxH, 8);
+                } else {
+                    ctx.rect(bx, by, boxW, boxH);
+                }
+                ctx.fill();
+                ctx.fillStyle = hintColor;
+                ctx.fillText(label, w / 2, mid);
+            }
+        }
+
+        /* ================= 频谱绘制 ================= */
+        /* 每个频段的多窗口最高值（5/10/15/30/40/60 秒）：
+           按秒切成 60 个桶，每桶记录该秒内各 bin 的峰值；每秒重算一次时，
+           从最新桶往回扫，扫到窗口边界就记下当时的累计峰值，一次扫描得到 6 条线。 */
+        const PH_SECONDS = 60;
+        // 6 个窗口用 6 个完全不同的色相：红 / 橙 / 绿 / 蓝 / 紫 / 黑（柱状图已调淡，撞色也分得开）
+        const PH_COLORS = [
+            '#e53935',   // 5s   红
+            '#1565c0',   // 10s  蓝
+            '#2e7d32',   // 15s  绿
+            '#8e24aa',   // 30s  紫
+            '#fb8c00',   // 40s  橙
+            '#111111'    // 60s  黑
+        ];
+
+        let phBuckets = null;
+        let phAccum = null;
+        let phPeaks = null;      // 6 个窗口 × bufferLength
+        let phIdx = 0;
+        let phSec = 0;
+        let phRowCache = null;   // 6 条线的 y 坐标缓冲，按柱数复用，避免每帧 new
+        const phVisible = WINDOW_SECONDS.map(function () { return true; });  // 图例可点，单独开关某条线
+        const phLegendHits = [];
+
+        function initPeakHold() {
+            if (!bufferLength) return;      // 还没拿到 analyser，别建空桶
+            phBuckets = [];
+            for (let i = 0; i < PH_SECONDS; i++) phBuckets.push(new Uint8Array(bufferLength));
+            phAccum = new Uint8Array(bufferLength);
+            phPeaks = WINDOW_SECONDS.map(function () { return new Uint8Array(bufferLength); });
+            phIdx = 0;
+            phSec = performance.now();
+        }
+
+        function updatePeakHold(now) {
+            if (!phAccum || !spectrumDataArray) return;
+
+            // 累计当前这一秒的逐 bin 峰值
+            for (let i = 0; i < bufferLength; i++) {
+                if (spectrumDataArray[i] > phAccum[i]) phAccum[i] = spectrumDataArray[i];
+            }
+
+            if (now - phSec < 1000) return;
+
+            // 满一秒：落桶 → 清空当前秒
+            phSec = now;
+            phBuckets[phIdx].set(phAccum);
+            phIdx = (phIdx + 1) % PH_SECONDS;
+            phAccum.fill(0);
+
+            // 每个 bin 从最新桶往回扫，在 5/10/15/30/40/60 秒处取样
+            const W = WINDOW_SECONDS.length;
+            for (let i = 0; i < bufferLength; i++) {
+                let m = 0, wi = 0;
+                for (let s = 0; s < PH_SECONDS; s++) {
+                    const b = (phIdx - 1 - s + PH_SECONDS * 2) % PH_SECONDS;
+                    const v = phBuckets[b][i];
+                    if (v > m) m = v;
+                    while (wi < W && WINDOW_SECONDS[wi] === s + 1) {
+                        phPeaks[wi][i] = m;
+                        wi++;
+                    }
+                    if (wi >= W) break;
+                }
+                while (wi < W) {
+                    phPeaks[wi][i] = m;
+                    wi++;
+                }
+            }
+        }
+
+        function drawSpectrum(t) {
+            const ctx = t.ctx, w = t.w, h = t.h;
+
+            ctx.fillStyle = '#fafbfc';
+            ctx.fillRect(0, 0, w, h);
+
+            ctx.strokeStyle = 'rgba(44, 62, 80, 0.07)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let i = 1; i < 4; i++) {
+                const y = Math.round(h * i / 4) + 0.5;
+                ctx.moveTo(0, y);
+                ctx.lineTo(w, y);
+            }
+            for (let i = 1; i < 4; i++) {
+                const x = Math.round(w * i / 4) + 0.5;
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, h);
+            }
+            ctx.stroke();
+
+            const bars = Math.max(24, Math.min(96, Math.floor(w / 6)));
+            const usable = Math.min(bufferLength || 1024, 300);   // 约 0 ～ 7kHz
+            const step = usable / bars;
+            const barW = w / bars;
+            const gap = barW > 4 ? 1 : 0;
+
+            if (!spectrumDataArray) {
+                drawCaption(ctx, '频谱图', w - 10, 4, 'right');
+                return;
+            }
+
+            // 柱状图：当前这一帧的频谱（调淡一点，让 6 条彩色峰值线更跳出来）
+            ctx.fillStyle = t.gradient;
+            ctx.globalAlpha = 0.55;
+            for (let i = 0; i < bars; i++) {
+                let sum = 0, count = 0;
+                const from = Math.floor(i * step);
+                const to = Math.min(usable, Math.floor((i + 1) * step));
+                for (let j = from; j < to; j++) {
+                    sum += spectrumDataArray[j];
+                    count++;
+                }
+                const value = count ? sum / count : 0;
+                const barH = value / 255 * (h - 8);
+                if (barH > 0.5) {
+                    ctx.fillRect(i * barW, h - barH - 2, Math.max(barW - gap, 1), barH);
+                }
+            }
+            ctx.globalAlpha = 1;
+
+            // 多窗口峰值线：5/10/15/30/40/60 秒，窗口嵌套，越大的窗口在线越高
+            if (phPeaks) {
+                const W = WINDOW_SECONDS.length;
+
+                // 先把 6 条线的 y 都算出来（缓冲按柱数复用）
+                if (!phRowCache || phRowCache[0].length !== bars) {
+                    phRowCache = WINDOW_SECONDS.map(function () { return new Float32Array(bars); });
+                }
+                const ys = phRowCache;
+                for (let wi = 0; wi < W; wi++) {
+                    const arr = phPeaks[wi];
+                    const row = ys[wi];
+                    for (let i = 0; i < bars; i++) {
+                        let m = 0;
+                        const from = Math.floor(i * step);
+                        const to = Math.min(usable, Math.floor((i + 1) * step));
+                        for (let j = from; j < to; j++) {
+                            const v = arr[j] > phAccum[j] ? arr[j] : phAccum[j];
+                            if (v > m) m = v;
+                        }
+                        row[i] = h - m / 255 * (h - 8) - 2;
+                    }
+                }
+
+                // 几个窗口的最大值常常完全一样，线会严丝合缝叠在一起、只看得见最上面那条。
+                // 这里只把「更大的窗口」往上让开一点点（它们本来就 ≥ 小窗口），
+                // 让六种颜色始终都露得出来；错开量固定在 2px 以内，不影响读数判断。
+                const GAP = 2.2;
+                for (let i = 0; i < bars; i++) {
+                    let ref = ys[0][i];
+                    for (let wi = 1; wi < W; wi++) {
+                        if (ys[wi][i] > ref - GAP) ys[wi][i] = ref - GAP;
+                        if (ys[wi][i] < 1) ys[wi][i] = 1;
+                        ref = ys[wi][i];
+                    }
+                }
+
+                for (let wi = W - 1; wi >= 0; wi--) {       // 先画大窗口，小窗口压在上面
+                    if (!phVisible[wi]) continue;
+                    ctx.strokeStyle = PH_COLORS[wi];
+                    ctx.lineWidth = 2.2 - wi * 0.16;   // 小窗口略粗，压在上面更清楚
+                    ctx.lineJoin = 'round';
+                    ctx.setLineDash([]);                // 全部实线，靠颜色和错层区分
+                    ctx.beginPath();
+                    const row = ys[wi];
+                    for (let i = 0; i < bars; i++) {
+                        const x = i * barW + barW / 2;
+                        if (i === 0) ctx.moveTo(x, row[i]);
+                        else ctx.lineTo(x, row[i]);
+                    }
+                    ctx.stroke();
+                }
+                ctx.setLineDash([]);
+
+                // 图例：窄屏折成两行，避免和右上角的标题挤在一起
+                // 点图例可以单独关掉一条线（几条线数值相同时会完全叠住，关掉上面的就露出下面那条）
+                const perRow = w < 560 ? 3 : W;
+                const rowH = 14;
+                let lx = 8;
+                let ly = 11;
+                phLegendHits.length = 0;
+
+                ctx.setLineDash([]);        // 图例里的色块画实线
+                ctx.font = '600 10.5px "Segoe UI", Arial, sans-serif';
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'middle';
+                for (let wi = 0; wi < W; wi++) {
+                    if (wi > 0 && wi % perRow === 0) {
+                        lx = 8;
+                        ly += rowH;
+                    }
+                    ctx.globalAlpha = phVisible[wi] ? 1 : 0.22;
+
+                    // 色块：白描边打底，压在峰值线上也看得清
+                    ctx.lineWidth = 4;
+                    ctx.strokeStyle = 'rgba(250, 251, 252, 0.9)';
+                    ctx.beginPath();
+                    ctx.moveTo(lx, ly);
+                    ctx.lineTo(lx + 12, ly);
+                    ctx.stroke();
+
+                    ctx.lineWidth = 2.4;
+                    ctx.strokeStyle = PH_COLORS[wi];
+                    ctx.beginPath();
+                    ctx.moveTo(lx, ly);
+                    ctx.lineTo(lx + 12, ly);
+                    ctx.stroke();
+                    ctx.setLineDash([]);
+
+                    const text = WINDOW_SECONDS[wi] + 's';
+                    ctx.fillStyle = PH_COLORS[wi];      // 文字同色，和线一一对应
+                    ctx.fillText(text, lx + 16, ly);
+                    const tw = ctx.measureText(text).width;
+
+                    phLegendHits.push({ x: lx - 6, y: ly - 10, w: 22 + tw + 8, h: 20, wi: wi });
+                    lx += 16 + tw + 12;
+                }
+                ctx.globalAlpha = 1;
+            }
+
+            drawCaption(ctx, '频谱图', w - 10, 4, 'right');
+        }
+
+        // 点频谱图左上角的图例，可以单独关掉某条峰值线
+        // （几个窗口的最大值完全相同时线会叠在一起，关掉最上面那条就能看到下面那条）
+        specT.el.addEventListener('pointerdown', function (e) {
+            const rect = specT.el.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+            for (let i = 0; i < phLegendHits.length; i++) {
+                const hit = phLegendHits[i];
+                if (x >= hit.x && x <= hit.x + hit.w && y >= hit.y && y <= hit.y + hit.h) {
+                    phVisible[hit.wi] = !phVisible[hit.wi];
+                    e.preventDefault();
+                    return;
+                }
+            }
+        });
+
+        /* ================= 主循环 ================= */
+        // 采样跟着屏幕刷新率走（包络和峰值更准），绘制压到约 30fps（手机上省一半电）
+        let lastDraw = 0;
+        let idleSig = '';
+
+        function loop() {
+            requestAnimationFrame(loop);
+            const now = performance.now();
+
+            const live = !!(analyser && audioContext && audioContext.state === 'running');
+            if (live) {
+                sampleAudio(now);
+                idleSig = '';
+            } else {
+                // 没有实时数据时最多只重绘一次：权限被拒 / 暂停后不再空转
+                const sig = hintText + '|' + hintColor + '|' + waveT.w + 'x' + waveT.h + '|' + resizeSeq + '|' + (specHidden ? 'h' : 'v');
+                if (sig === idleSig) return;
+                idleSig = sig;
+                lastFrame = now;        // 恢复实时后别让 dt 一下变成好几秒
+            }
+
+            if (now - lastDraw < 33) return;
+            lastDraw = now;
+
+            drawWaveform(waveT, now);
+            if (!specHidden) drawSpectrum(specT);       // 隐藏时连画都不画，省电
+        }
+
+        initAudio();
+        requestAnimationFrame(loop);
+    });
+    </script>
+</body>
+</html>
