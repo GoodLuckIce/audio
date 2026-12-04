@@ -1585,14 +1585,38 @@
         }
 
         /* ================= 纵轴自适应 ================= */
-        let axisPeak = 0.02;   // 当前纵轴满刻度（线性幅值 0~1）
+        let axisPeak = 0.02;   // 平滑后的满刻度（映射用）
+        let axisTop = 0.02;    // 吸附到整齐档位的目标满刻度
+        let axisUnit = 0.0025; // 主刻度步长（细网格是它的 1/5，即满刻度的 1/20）
         let lastFrame = 0;
         const repeatTickBuf = [];     // 复用，避免每帧新建数组
 
+        // 把数值归到 1 / 2 / 2.5 / 5 ×10ⁿ 这类整齐档，刻度数字才不会变成 0.049
+        function niceNum(x) {
+            const e = Math.pow(10, Math.floor(Math.log10(x)));
+            const n = x / e;
+            const m = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+            return m * e;
+        }
+
+        // 一格需要几位小数才写得下（0.05→2，0.0025→4）
+        function axisDecimals(step) {
+            for (let d = 0; d <= 5; d++) {
+                const v = step * Math.pow(10, d);
+                if (Math.abs(v - Math.round(v)) < 1e-6) return d;
+            }
+            return 4;
+        }
+
         function updateAxisPeak(peak, dt) {
-            const target = Math.max(peak, 0.005);           // 防止静音时无限放大
-            const tau = target > axisPeak ? 90 : 1600;      // 快涨慢落
-            axisPeak += (target - axisPeak) * (1 - Math.exp(-dt / tau));
+            const need = Math.max(peak, 0.005);           // 防止静音时无限放大
+            // 只在“装不下”或“明显变小（<70%）”时换档，否则会在档位边界来回跳
+            if (need > axisTop || need < axisTop * 0.7) {
+                axisUnit = niceNum(need / 4);          // 主刻度取满刻度的 1/4
+                axisTop = Math.max(axisUnit, Math.ceil(need / axisUnit) * axisUnit);
+            }
+            const tau = axisTop > axisPeak ? 90 : 1600;   // 快涨慢落
+            axisPeak += (axisTop - axisPeak) * (1 - Math.exp(-dt / tau));
             if (axisPeak < 0.005) axisPeak = 0.005;
         }
 
@@ -1603,8 +1627,10 @@
             // 顶部留 36px：左上角那个麦克风按钮压在这里，别让刻度数字被挡住
             const plotTop = 36;
             const plotBottom = h - 20;      // 底部留给时间刻度
-            const mid = (plotTop + plotBottom) / 2;
-            const scaleH = (plotBottom - plotTop) / 2 * 0.96;
+            const mid = (plotTop + plotBottom) / 2;      // 只用于提示文字竖直居中，不再是零线
+            // 只画正半轴：0 在底部，0~+满刻度铺满整个绘图区，纵向分辨率比对称轴翻一倍
+            const baseline = plotBottom;
+            const plotH = (plotBottom - plotTop) * 0.96;
 
             ctx.fillStyle = '#fafbfc';
             ctx.fillRect(0, 0, w, h);
@@ -1642,74 +1668,18 @@
             if (hasData) updateAxisPeak(windowPeak, Math.max(now - lastFrame, 1));
             lastFrame = now;
 
+            // 半轴映射：幅值一律取绝对值（负半周与正半周形状相同，只画一次）
             const yFor = function (v) {
-                let n = v / axisPeak;
+                let n = Math.abs(v) / axisPeak;
                 if (n > 1) n = 1;
-                if (n < -1) n = -1;
-                return mid - n * scaleH;
+                return baseline - n * plotH;
             };
 
-            /* --- 3. 网格与刻度（两个方向都加密） --- */
-            ctx.lineWidth = 1;
-
-            // 竖线：每 5 秒一条细线
-            ctx.strokeStyle = 'rgba(44, 62, 80, 0.14)';
-            ctx.beginPath();
-            for (let s = 5; s < 60; s += 5) {
-                const x = Math.round(w * (1 - s / 60)) + 0.5;
-                ctx.moveTo(x, plotTop);
-                ctx.lineTo(x, plotBottom);
-            }
-            ctx.stroke();
-
-            // 竖线：每 15 秒加深一点，便于定位
-            ctx.strokeStyle = 'rgba(44, 62, 80, 0.28)';
-            ctx.beginPath();
-            for (let s = 15; s < 60; s += 15) {
-                const x = Math.round(w * (1 - s / 60)) + 0.5;
-                ctx.moveTo(x, plotTop);
-                ctx.lineTo(x, plotBottom);
-            }
-            ctx.stroke();
-
-            // 横线：每 1/4 满刻度一条
-            ctx.strokeStyle = 'rgba(44, 62, 80, 0.15)';
-            ctx.beginPath();
-            for (let i = -3; i <= 3; i++) {
-                const y = Math.round(yFor(axisPeak * i / 4)) + 0.5;
-                ctx.moveTo(0, y);
-                ctx.lineTo(w, y);
-            }
-            ctx.stroke();
-
-            // 零线
-            ctx.strokeStyle = 'rgba(44, 62, 80, 0.4)';
-            ctx.beginPath();
-            ctx.moveTo(0, Math.round(mid) + 0.5);
-            ctx.lineTo(w, Math.round(mid) + 0.5);
-            ctx.stroke();
-
-            // 左轴刻度值：与横线一一对应，逐格标数
-            const axisDec = axisPeak >= 0.1 ? 2 : (axisPeak >= 0.01 ? 3 : 4);
-            const axisFont = (narrow ? 10 : 12) + 'px "Segoe UI", Arial, sans-serif';
-            const axisGap = (plotBottom - plotTop) / 8;      // 每格像素高度
-            const axisStep = axisGap >= 22 ? 1 : 2;          // 太挤时隔一格标一个
-
-            ctx.fillStyle = 'rgba(127, 140, 141, 0.95)';
-            ctx.font = axisFont;
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'middle';
-            for (let i = -4; i <= 4; i += axisStep) {
-                const v = axisPeak * i / 4;
-                const text = i === 0 ? '0' : (i > 0 ? '+' : '-') + Math.abs(v).toFixed(axisDec);
-                ctx.fillText(text, 4, yFor(v));
-            }
-
-            /* --- 4. 波形包络（整段一次性填充，避免逐列描边在高分屏上露出白缝） --- */
+            /* --- 3. 波形包络（先画数据，网格和刻度压在上面，才不会被填充糊掉） --- */
             if (hasData) {
-                ctx.fillStyle = '#3498db';
+                ctx.fillStyle = 'rgba(52, 152, 219, 0.34)';    // 半轴是面积填充，调淡一点让网格透出来
                 ctx.strokeStyle = '#3498db';
-                ctx.lineWidth = 1;
+                ctx.lineWidth = 1.1;
                 ctx.lineJoin = 'round';
 
                 let b = 0;
@@ -1720,17 +1690,16 @@
                     let end = b;
                     while (end + 1 < nBins && t.binMin[end + 1] !== Infinity) end++;
 
-                    // 上沿（从左到右），下沿（从右到左），闭合成一个多边形
+                    // 上沿（从左到右）：取正负半周里绝对值大的那个，就是这一列的真实幅值
                     ctx.beginPath();
                     for (let k = b; k <= end; k++) {
-                        const y = yFor(t.binMax[k]);
+                        const amp = Math.max(t.binMax[k], -t.binMin[k]);
+                        const y = yFor(amp);
                         if (k === b) ctx.moveTo(k, y); else ctx.lineTo(k, y);
                     }
-                    for (let k = end; k >= b; k--) {
-                        const top = yFor(t.binMax[k]);
-                        const bottom = yFor(t.binMin[k]);
-                        ctx.lineTo(k, Math.max(bottom, top + 0.8));
-                    }
+                    // 回落到基线，闭合成面积
+                    ctx.lineTo(end, baseline);
+                    ctx.lineTo(b, baseline);
                     ctx.closePath();
                     ctx.fill();
                     ctx.stroke();
@@ -1739,19 +1708,87 @@
                 }
             }
 
-            /* --- 5. 最近峰值卡片已移除，只保留峰值水平参考线 --- */
+            /* --- 4. 网格与刻度 --- */
+            ctx.lineWidth = 1;
 
-            // 峰值水平参考线
+            // 竖线：每 5 秒一条细线（偏蓝，和横向网格区分开）
+            ctx.strokeStyle = 'rgba(56, 118, 172, 0.15)';
+            ctx.beginPath();
+            for (let s = 5; s < 60; s += 5) {
+                const x = Math.round(w * (1 - s / 60)) + 0.5;
+                ctx.moveTo(x, plotTop);
+                ctx.lineTo(x, plotBottom);
+            }
+            ctx.stroke();
+
+            // 竖线：每 15 秒加深一点，便于定位
+            ctx.strokeStyle = 'rgba(28, 100, 165, 0.30)';
+            ctx.beginPath();
+            for (let s = 15; s < 60; s += 15) {
+                const x = Math.round(w * (1 - s / 60)) + 0.5;
+                ctx.moveTo(x, plotTop);
+                ctx.lineTo(x, plotBottom);
+            }
+            ctx.stroke();
+
+            // 横线：细网格 1/20 满刻度（暖灰，和蓝色的时间竖线分开），每 5 格（1/4）加深一条
+            const gridMinor = axisUnit / 5;
+            const cells = Math.max(4, Math.round(axisTop / gridMinor));
+
+            ctx.beginPath();
+            ctx.strokeStyle = 'rgba(146, 126, 108, 0.16)';
+            for (let k = 1; k < cells; k++) {
+                if (k % 5 === 0) continue;
+                const y = Math.round(baseline - (k / cells) * plotH) + 0.5;
+                ctx.moveTo(0, y);
+                ctx.lineTo(w, y);
+            }
+            ctx.stroke();
+
+            ctx.beginPath();
+            ctx.strokeStyle = 'rgba(138, 116, 96, 0.26)';
+            for (let k = 5; k < cells; k += 5) {
+                const y = Math.round(baseline - (k / cells) * plotH) + 0.5;
+                ctx.moveTo(0, y);
+                ctx.lineTo(w, y);
+            }
+            ctx.stroke();
+
+            // 零线（半轴的基线，就是绘图区底边）
+            ctx.strokeStyle = 'rgba(44, 62, 80, 0.45)';
+            ctx.beginPath();
+            ctx.moveTo(0, Math.round(baseline) + 0.5);
+            ctx.lineTo(w, Math.round(baseline) + 0.5);
+            ctx.stroke();
+
+            // 左轴刻度值：只标主刻度（1/4 满刻度），细网格不标数字
+            const axisDec = axisDecimals(axisUnit);
+            const axisFont = (narrow ? 10 : 12) + 'px "Segoe UI", Arial, sans-serif';
+            const nMajor = Math.max(1, Math.round(axisTop / axisUnit));
+            const axisStep = (plotH / nMajor) >= 18 ? 1 : 2;     // 太挤时隔一条标一个
+
+            ctx.fillStyle = 'rgba(112, 90, 70, 0.96)';           // 暖褐灰：和横轴那排蓝数字区分
+            ctx.font = axisFont;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            for (let j = 0; j <= nMajor; j += axisStep) {
+                const v = j * axisUnit;
+                const text = j === 0 ? '0' : v.toFixed(axisDec);
+                const y = baseline - (v / axisTop) * plotH;      // 按比例算，换档时不会跑出绘图区
+                // 0 往上提一点，别贴着基线压住时间刻度
+                ctx.fillText(text, 4, j === 0 ? baseline - 7 : y);
+            }
+
+            /* --- 5. 峰值水平参考线（卡片已移除） --- */
+
+            // 峰值水平参考线（半轴只有一条）
             if (hasData && windowPeak > 1e-5) {
                 const yTop = yFor(windowPeak);
-                const yBottom = yFor(-windowPeak);
                 ctx.setLineDash([3, 3]);
                 ctx.strokeStyle = 'rgba(41, 128, 185, 0.35)';
                 ctx.beginPath();
                 ctx.moveTo(0, yTop + 0.5);
                 ctx.lineTo(w, yTop + 0.5);
-                ctx.moveTo(0, yBottom + 0.5);
-                ctx.lineTo(w, yBottom + 0.5);
                 ctx.stroke();
                 ctx.setLineDash([]);
             }
@@ -1761,12 +1798,12 @@
             repeatTicks.length = 0;
             for (let s = 45; s >= 15; s -= 15) {
                 const cx = Math.round(w * (1 - s / 60)) + 5;
-                for (let i = -4; i <= 4; i += axisStep) {
-                    const v = axisPeak * i / 4;
+                for (let j = 0; j <= nMajor; j += axisStep) {
+                    const v = j * axisUnit;
                     repeatTicks.push({
-                        text: i === 0 ? '0' : (i > 0 ? '+' : '-') + Math.abs(v).toFixed(axisDec),
+                        text: j === 0 ? '0' : v.toFixed(axisDec),
                         x: cx,
-                        y: yFor(v)
+                        y: j === 0 ? baseline - 7 : baseline - (v / axisTop) * plotH
                     });
                 }
             }
@@ -1780,7 +1817,7 @@
             for (let k = 0; k < repeatTicks.length; k++) {
                 ctx.strokeText(repeatTicks[k].text, repeatTicks[k].x, repeatTicks[k].y);
             }
-            ctx.fillStyle = 'rgba(90, 108, 125, 0.72)';
+            ctx.fillStyle = 'rgba(120, 100, 82, 0.80)';
             for (let k = 0; k < repeatTicks.length; k++) {
                 ctx.fillText(repeatTicks[k].text, repeatTicks[k].x, repeatTicks[k].y);
             }
@@ -1793,7 +1830,7 @@
 
             // 刻度短线：每 5 秒一根（15 秒那几根画长一点）
             ctx.lineWidth = 1;
-            ctx.strokeStyle = 'rgba(44, 62, 80, 0.22)';
+            ctx.strokeStyle = 'rgba(41, 128, 185, 0.45)';
             ctx.beginPath();
             for (let s = 60; s >= 0; s -= 5) {
                 if (s % 15 === 0) continue;
@@ -1803,18 +1840,18 @@
             }
             ctx.stroke();
 
-            ctx.strokeStyle = 'rgba(44, 62, 80, 0.4)';
+            ctx.strokeStyle = 'rgba(26, 82, 128, 0.62)';
             ctx.beginPath();
             for (let s = 60; s >= 0; s -= 15) {
                 const x = Math.round(w * (1 - s / 60)) + 0.5;
                 ctx.moveTo(x, plotBottom);
-                ctx.lineTo(x, plotBottom + 5);
+                ctx.lineTo(x, plotBottom + 6);
             }
             ctx.stroke();
 
             // 数值：每 15 秒一个（加粗一点，稀疏了就该看清）
             ctx.font = '600 ' + (narrowAxis ? 12 : 13) + 'px "Segoe UI", Arial, sans-serif';
-            ctx.fillStyle = 'rgba(90, 108, 125, 0.95)';
+            ctx.fillStyle = 'rgba(56, 84, 112, 0.95)';      // 时间轴偏蓝，和纵轴那排暖灰数字区分
             ctx.textBaseline = 'bottom';
             for (let s = 60; s >= 0; s -= 15) {
                 const x = w * (1 - s / 60);
